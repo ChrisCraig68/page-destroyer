@@ -8,7 +8,7 @@
 
 import { AudioManager } from "./audio";
 import { AntColony } from "./colony";
-import { collectFields, MAX_WORDS, prepareWords } from "./dom";
+import { collectFields, isField, MAX_WORDS, prepareWords } from "./dom";
 import { extractGlyphOutline } from "./glyph";
 import { Effects, debrisColors } from "./effects";
 import { injectOverlayStyles } from "./styles";
@@ -568,6 +568,12 @@ export class PageDestroyer {
       const left = st.remaining - dt;
       if (left <= 0) {
         el.style.filter = "";
+        // Ref parity: fire is cosmetic on form controls — an input/button/editable
+        // keeps its pixels and stays typable; only text crumbles when its burn ends.
+        if (isField(el) || el.tagName === "BUTTON" || el.isContentEditable) {
+          this.burning.delete(el);
+          continue;
+        }
         this.removeTarget(el); // crumbles into shards + a void stamp
         continue;
       }

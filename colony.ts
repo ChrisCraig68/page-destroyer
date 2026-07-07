@@ -74,7 +74,8 @@ export class AntColony {
    *  new content mid-game). No-op until the first spawn takes its snapshot. */
   refreshTargets(c: ToolContext) {
     if (!this.prepared) return; // first spawn will snapshot the (updated) lists
-    this.words = [...c.words, ...c.fields];
+    // Ref parity: termites target words only, never form fields (inputs/CTA).
+    this.words = [...c.words];
     this.dirty = true;
   }
 
@@ -82,7 +83,7 @@ export class AntColony {
     if (!this.prepared) {
       // Snapshot the engine's word/field lists on first use; refreshTargets()
       // re-syncs after a rescan adds lazy-loaded content.
-      this.words = [...c.words, ...c.fields];
+      this.words = [...c.words]; // words only — never form fields (ref parity)
       this.prepared = true;
       this.dirty = true;
     }
