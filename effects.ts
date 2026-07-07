@@ -331,6 +331,7 @@ export class Effects {
   shards: Shard[] = [];
   sparks: Spark[] = [];
   flames: Flame[] = [];
+  embers: Spark[] = [];
   smoke: Flame[] = [];
   splats: Splat[] = [];
   cuts: Cut[] = [];
@@ -648,20 +649,11 @@ export class Effects {
     }
   }
 
-  addFire(
-    x: number,
-    y: number,
-    count = 6,
-    dirX = 0,
-    dirY = -1,
-    speedScale = 1,
-  ) {
+  addFire(x: number, y: number, count = 6, dirX = 0, dirY = -1) {
     const baseAng = Math.atan2(dirY, dirX); // default (0,-1) = up
     for (let i = 0; i < count; i++) {
       const ang = baseAng + this.rand(-0.4, 0.4);
-      // speedScale > 1 throws a longer tongue (the flamethrower); the default
-      // 1 keeps the short cling-fire the burn/laser effect wants.
-      const speed = this.rand(70, 200) * this.dpr * speedScale;
+      const speed = this.rand(70, 200) * this.dpr;
       const life = this.rand(0.35, 0.8);
       this.flames.push({
         x: x + this.rand(-6, 6) * this.dpr,
@@ -676,21 +668,62 @@ export class Effects {
     this.cap(this.flames, MAX_FLAMES);
   }
 
+  /** The flamethrower's tongue: particles seeded ALONG the stream — dense at
+   *  the nozzle, sparse and fatter toward the tip — drifting forward with a
+   *  buoyant curl. Spawning along the path (instead of launching everything
+   *  from the nozzle at high speed) is what reads as a continuous flame rather
+   *  than a spray of glowing dots. */
+  addFlameJet(x: number, y: number, dirX: number, dirY: number, reach: number) {
+    for (let i = 0; i < 10; i++) {
+      const t = Math.pow(Math.random(), 1.6); // bias spawn toward the nozzle
+      const spread = (2 + 11 * t) * this.dpr; // cone widens downstream
+      const drift = this.rand(70, 150) * this.dpr * (1 - 0.55 * t);
+      const life = this.rand(0.2, 0.45);
+      this.flames.push({
+        x: x + dirX * reach * t + this.rand(-spread, spread),
+        y: y + dirY * reach * t + this.rand(-spread, spread),
+        vx: dirX * drift + this.rand(-18, 18) * this.dpr,
+        vy: dirY * drift + this.rand(-18, 18) * this.dpr - 55 * t * this.dpr, // hot tip curls up
+        life,
+        maxLife: life,
+        size: (4 + 9 * t) * this.dpr,
+      });
+    }
+    this.cap(this.flames, MAX_FLAMES);
+  }
+
   /** Small, slow, short-lived flames that CLING to a glyph outline point — many of
    *  these per tick is what makes fire visibly hug the letterforms (the blog-post
    *  look). addFire stays the taller rising tongue / flamethrower stream. */
   addClingFire(x: number, y: number) {
-    const life = this.rand(0.22, 0.5);
+    const life = this.rand(0.3, 0.65);
     this.flames.push({
       x: x + this.rand(-2, 2) * this.dpr,
       y: y + this.rand(-2, 2) * this.dpr,
-      vx: this.rand(-14, 14) * this.dpr,
-      vy: this.rand(-80, -38) * this.dpr,
+      vx: this.rand(-16, 16) * this.dpr,
+      vy: this.rand(-95, -45) * this.dpr,
       life,
       maxLife: life,
-      size: this.rand(3, 7) * this.dpr,
+      size: this.rand(4.5, 7) * this.dpr,
     });
     this.cap(this.flames, MAX_FLAMES);
+  }
+
+  /** A single glowing ember RISING off a burning element (the glyph-fx demo's
+   *  look) — unlike addSparks, which bursts radially and reads as impact
+   *  debris, not fire. */
+  addEmber(x: number, y: number) {
+    const life = this.rand(0.5, 0.9);
+    this.embers.push({
+      x,
+      y,
+      vx: this.rand(-24, 24) * this.dpr,
+      vy: this.rand(-135, -85) * this.dpr,
+      life,
+      maxLife: life,
+      base: [255, 200, 80],
+    });
+    this.cap(this.embers, MAX_FLAMES);
   }
 
   addSmoke(x: number, y: number, count = 2) {
@@ -969,6 +1002,17 @@ export class Effects {
       f.vx *= 0.96;
       f.size *= 1.012;
     }
+    for (let i = this.embers.length - 1; i >= 0; i--) {
+      const e = this.embers[i];
+      e.life -= dt;
+      if (e.life <= 0) {
+        this.embers.splice(i, 1);
+        continue;
+      }
+      e.vy -= 30 * this.dpr * dt; // buoyant — embers keep rising as they fade
+      e.x += e.vx * dt;
+      e.y += e.vy * dt;
+    }
     for (let i = this.smoke.length - 1; i >= 0; i--) {
       const s = this.smoke[i];
       s.life -= dt;
@@ -1196,13 +1240,24 @@ export class Effects {
   drawFlames(ctx: CanvasRenderingContext2D) {
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
+    // The glyph-fx demo's ramp: born small, hot and bright (white-yellow),
+    // swelling and reddening as it cools, fading to FULLY transparent — the old
+    // 0.05 alpha floor left dim yellow ghost dots that read as sparks, not fire.
     for (const f of this.flames) {
       const t = f.life / f.maxLife; // 1 (new) → 0 (old)
       const g = Math.round(120 + t * 135);
       const b = Math.round(40 * t);
-      ctx.fillStyle = `rgba(255,${g},${b},${0.05 + 0.25 * t})`;
+      ctx.fillStyle = `rgba(255,${g},${b},${0.5 * t})`;
       ctx.beginPath();
-      ctx.arc(f.x, f.y, f.size * (1.2 - t * 0.4), 0, Math.PI * 2);
+      ctx.arc(f.x, f.y, f.size * (1.3 - t * 0.75), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const e of this.embers) {
+      const t = e.life / e.maxLife;
+      const [r, g, b] = e.base;
+      ctx.fillStyle = `rgba(${r},${Math.round(g * t + 40)},${b},${0.9 * t})`;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, 1.6 * this.dpr, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();

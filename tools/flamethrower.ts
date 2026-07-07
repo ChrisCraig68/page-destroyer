@@ -26,11 +26,11 @@ export function createFlamethrower(): Tool {
       c.audio.startLoop("flame");
       const x = c.pointer.x; // the nozzle sits AT the cursor; flames spray out ahead along aim
       const y = c.pointer.y;
-      // ── Visible flames: spray, smoke and scorch, every frame ── The
-      // effects.ts flame integrator damps velocity each frame (vx*=0.96), so
-      // 2.1× only carried the tongue ~88px — short of its own 95px ignite line.
-      // 2.6× restores the finale sandbox jet's ~108px visible reach.
-      c.effects.addFire(x, y, 7, c.pointer.aimX, c.pointer.aimY, 2.6); // spray toward aim
+      // ── Visible flames: tongue, smoke and scorch, every frame ── addFlameJet
+      // seeds particles along the whole ~95px stream (they drift and swell past
+      // the ignite line, keeping the finale jet's visible over-reach) so it
+      // reads as one continuous flame, not dots launched from the nozzle.
+      c.effects.addFlameJet(x, y, c.pointer.aimX, c.pointer.aimY, 95 * c.dpr);
       // The stream shimmers the air: publish this frame's heat-haze along the aim
       // (haze is rebuilt every frame, so re-publish while firing).
       {
