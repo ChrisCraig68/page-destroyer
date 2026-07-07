@@ -852,15 +852,17 @@ export class PageDestroyer {
       const q = step / 14;
       el.style.filter = `sepia(1) saturate(${1 + q}) brightness(${1 - 0.55 * q}) contrast(${1 + 0.6 * q})`;
     }
-    for (const p of this.seedFrom(el, st.outline, 5))
+    for (const p of this.seedFrom(el, st.outline, 10))
       this.effects.addClingFire(p.x, p.y);
     if (Math.random() < 0.18) {
       const p = this.seedFrom(el, st.outline, 1)[0];
       this.effects.addFire(p.x, p.y, 1);
     }
-    if (Math.random() < 0.3) {
+    // Rising embers, NOT addSparks: a radial spark burst reads as firecrackers,
+    // which is exactly what the blog-post fire look isn't.
+    if (Math.random() < 0.4) {
       const e = this.seedFrom(el, st.outline, 1)[0];
-      this.effects.addSparks(e.x, e.y, 1, [255, 180, 90]);
+      this.effects.addEmber(e.x, e.y);
     }
     if (Math.random() < 0.1) {
       const s = this.seedFrom(el, st.outline, 1)[0];
