@@ -58,7 +58,10 @@ export function createMachineGun(): Tool {
           b.y < -20 * c.dpr ||
           b.y > c.worldHeight + 20 * c.dpr;
         if (off || b.dist >= b.max) {
-          bullets.splice(i, 1); // spent or flew off-screen — no destruction pass
+          // Spent round: it still pocks the wall where it lands (finale parity);
+          // off-screen rounds just vanish.
+          if (!off) c.effects.addHole(b.x, b.y, c.effects.rand(2.5, 4) * c.dpr);
+          bullets.splice(i, 1);
         } else if (c.probeAt(b.x, b.y)) {
           // hit something destroyable
           c.effects.addSplat(

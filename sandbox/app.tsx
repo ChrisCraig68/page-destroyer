@@ -67,6 +67,10 @@ export default function App() {
     const engine = new PageDestroyer({
       stageEl: stage,
       debrisPile: true,
+      // The sandbox mounts React on #root, not <body>: the canvas must stay
+      // inside that container or the moved stage leaves React's event
+      // delegation and every scene onClick/onChange dies (see engine host doc).
+      host: document.getElementById("root") ?? undefined,
       onExit: () => {
         setActive(false);
         if (!unmounting) setRunKey((k) => k + 1);
