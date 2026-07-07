@@ -35,6 +35,25 @@ interface BurnState {
   filterStep?: number;
 }
 
+/** A smashed interactive control flying (then resting) as a REAL element:
+ *  shard physics drive its CSS transform. Device-px document space; ox/oy is
+ *  its laid-out origin the translate is relative to. */
+interface LiveShard {
+  el: HTMLElement;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  ox: number;
+  oy: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  vr: number;
+  rest: number;
+  settled: boolean;
+}
+
 /** A custom button the host can add to the bottom-left fly-out menu (the demo
  *  routes' page switcher), styled exactly like a tool. */
 export interface MenuItem {
@@ -53,6 +72,12 @@ export interface PageDestroyerOptions {
   debrisPile?: boolean;
   /** Called when the user exits the game (Esc), after teardown. */
   onExit?: () => void;
+  /** Where the overlay + canvas mount (default document.body). Embeds whose
+   *  React root does NOT include <body> (a #root div) must pass that root:
+   *  the stage moves into the canvas, and if the canvas sits outside the root
+   *  container, React's delegated events (every onClick/onChange in the scene)
+   *  stop firing — the "still counts mid-rubble" trick dies silently. */
+  host?: HTMLElement;
 }
 
 /** Whether this browser exposes the 2D HTML-in-Canvas surface the engine needs
@@ -136,6 +161,9 @@ export class PageDestroyer {
   /** Elements that LOOK destroyed but are still in the DOM (keep-live).
    *  Targeting skips them; the washer removes entries when it resurrects. */
   private destroyed = new WeakSet<HTMLElement>();
+  /** Smashed interactive controls mid-flight / in the rubble — still real,
+   *  still typable; their CSS transform is animated by stepLiveShards. */
+  private liveShards: LiveShard[] = [];
   private voidSyncTick = 0;
   private lastDocH = 0;
 
@@ -177,17 +205,18 @@ export class PageDestroyer {
     this.stage = stage;
     this.stageStyle = stage.getAttribute("style");
 
+    const host = this.opts.host ?? document.body;
     this.overlay = document.createElement("div");
     this.overlay.className = "dd-overlay";
-    document.body.appendChild(this.overlay);
+    host.appendChild(this.overlay);
 
-    // See styles.ts for why the canvas is a direct child of <body>, not of the
-    // overlay: a layoutsubtree canvas inside the fixed overflow:auto overlay
-    // never gets its subtree painted.
+    // See styles.ts for why the canvas is a direct child of the host, not of
+    // the overlay: a layoutsubtree canvas inside the fixed overflow:auto
+    // overlay never gets its subtree painted.
     this.canvas = document.createElement("canvas");
     this.canvas.className = "dd-canvas";
     this.canvas.setAttribute("layoutsubtree", "");
-    document.body.appendChild(this.canvas);
+    host.appendChild(this.canvas);
     // In-flow spacer inside the overlay: its height carries the document-height
     // scroll range the wheel handler turns into overlay.scrollTop.
     this.spacer = document.createElement("div");
@@ -231,6 +260,7 @@ export class PageDestroyer {
     this.effects.debrisMode = this.opts.debrisPile ? "document" : "off";
     this.effects.liveDebris = true; // keep-live: debris re-samples the live page
     this.destroyed = new WeakSet();
+    this.liveShards = [];
     this.colony = new AntColony();
     // The washer wiped a void away — the element becomes destroyable (and
     // chewable) again.
@@ -311,6 +341,12 @@ export class PageDestroyer {
       el.style.filter = "";
     });
     this.shocked.clear();
+    // Put smashed-but-live controls back where they were laid out.
+    for (const s of this.liveShards) {
+      s.el.style.transform = "";
+      s.el.style.transformOrigin = "";
+    }
+    this.liveShards = [];
 
     // Restore the stage to its original spot in the live page.
     this.stage.style.transform = "";
@@ -436,10 +472,25 @@ export class PageDestroyer {
   }
 
   private destroyAt = (cx: number, cy: number, kind: DamageKind) => {
+    const target = this.targetAt(cx, cy);
+    if (!target) return;
+    if (kind === "burn" || kind === "shock") this.ignite(target, kind);
+    else this.removeTarget(target, cx, cy);
+  };
+
+  // probeAt shares targetAt so projectiles only stop where a strike would
+  // actually land: a full-bleed wrapper or a protected container no longer
+  // soaks up bullets at the muzzle or stops the taser bolt point-blank — the
+  // finale sandbox's letterAt semantics (fly until you meet a letter/control).
+  private probeAt = (cx: number, cy: number): boolean =>
+    this.targetAt(cx, cy) !== null;
+
+  /** The destroyable target at a canvas point, or null. */
+  private targetAt(cx: number, cy: number): HTMLElement | null {
     const cl = this.clientFromCanvas(cx, cy);
     // Walk the full hit-test stack so visually-destroyed elements don't soak up
     // hits forever: repeat strikes drill through to whatever is beneath.
-    let hit =
+    const hit =
       (document.elementsFromPoint(cl.x, cl.y) as HTMLElement[]).find(
         (e) =>
           e !== this.canvas &&
@@ -448,27 +499,32 @@ export class PageDestroyer {
           !this.isDestroyed(e),
       ) ?? null;
     if (!hit) {
-      hit = this.wordAtClient(cl.x, cl.y); // fallback if hit-testing didn't reach inside the canvas
+      return this.wordAtClient(cl.x, cl.y); // fallback if hit-testing didn't reach inside the canvas
     }
-    if (!hit || hit === this.stage || !this.stage.contains(hit)) return;
     const target = this.pickTarget(hit);
-    if (!target || target === this.stage) return;
-    if (kind === "burn" || kind === "shock") this.ignite(target, kind);
-    else this.removeTarget(target);
-  };
+    if (target && target !== this.stage) return target;
+    // A protected container (still holds live words / too big to fell): seek a
+    // word under the point inside it instead of swallowing the hit, so flames,
+    // beams and rounds reach the text behind window chrome and wrappers.
+    return this.wordWithin(hit, cl.x, cl.y);
+  }
 
-  private probeAt = (cx: number, cy: number): boolean => {
-    const cl = this.clientFromCanvas(cx, cy);
-    const el = (document.elementsFromPoint(cl.x, cl.y) as HTMLElement[]).find(
-      (e) =>
-        e !== this.canvas &&
-        e !== this.stage &&
-        this.stage.contains(e) &&
-        !this.isDestroyed(e),
-    );
-    if (el) return true;
-    return !!this.wordAtClient(cl.x, cl.y);
-  };
+  private wordWithin(el: HTMLElement, x: number, y: number): HTMLElement | null {
+    for (const w of Array.from(
+      el.querySelectorAll<HTMLElement>(".dd-word"),
+    )) {
+      if (this.isDestroyed(w)) continue;
+      const r = w.getBoundingClientRect();
+      if (
+        x >= r.left - 4 &&
+        x <= r.right + 4 &&
+        y >= r.top - 4 &&
+        y <= r.bottom + 4
+      )
+        return w;
+    }
+    return null;
+  }
 
   private wordAtClient(x: number, y: number): HTMLElement | null {
     for (const w of this.words) {
@@ -480,6 +536,11 @@ export class PageDestroyer {
   }
 
   private pickTarget(el: HTMLElement): HTMLElement | null {
+    // An interactive control flies WHOLE — hit an input, the CTA or the
+    // editable name (even through a word inside it) and the entire control is
+    // the target, never a chipped word (finale parity).
+    const control = this.controlOf(el);
+    if (control) return control;
     // Text chips one word/letter at a time.
     if (el.classList.contains("dd-letter") || el.classList.contains("dd-word"))
       return el;
@@ -499,8 +560,38 @@ export class PageDestroyer {
     return el;
   }
 
-  private removeTarget(el: HTMLElement) {
+  /** The interactive control that owns `el` (itself or an ancestor), if any.
+   *  For contenteditable, the editing HOST — not every editable descendant. */
+  private controlOf(el: HTMLElement): HTMLElement | null {
+    for (
+      let n: HTMLElement | null = el;
+      n && n !== this.stage;
+      n = n.parentElement
+    ) {
+      if (
+        isField(n) ||
+        n.tagName === "BUTTON" ||
+        (n.isContentEditable && !n.parentElement?.isContentEditable)
+      )
+        return n;
+    }
+    return null;
+  }
+
+  private removeTarget(el: HTMLElement, fromX?: number, fromY?: number) {
     const r = this.rectToCanvas(el.getBoundingClientRect());
+    this.burning.delete(el);
+    this.shocked.delete(el);
+    el.style.filter = "";
+    if (isField(el) || el.tagName === "BUTTON" || el.isContentEditable) {
+      // The party trick: a smashed control flies WHOLE as a LIVE shard. Its
+      // pixels travel with it inside the stage capture (a CSS transform the
+      // physics animates each paint), so it lands in the rubble still real —
+      // typable, clickable, counting. No void: nothing is erased.
+      this.destroyed.add(el); // targeting skips it mid-flight and in the rubble
+      this.launchLiveShard(el, r, fromX ?? r.x + r.w / 2, fromY ?? r.y - 1);
+      return;
+    }
     // Keep-live keeps the element alive in the pristine source, so its shards
     // can re-sample live.
     this.effects.shatter(
@@ -512,13 +603,100 @@ export class PageDestroyer {
       true,
       debrisColors(el),
     );
-    this.burning.delete(el);
-    this.shocked.delete(el);
-    el.style.filter = "";
     // The node stays (laid out, clickable in browse mode); a void stamp erases
     // its pixels. No reflow, no empty-ancestor crumble.
     this.destroyed.add(el);
     this.effects.addVoid(el, r);
+  }
+
+  // ── live shards: smashed controls that stay real ────────────────────────────
+  // The finale sandbox's liveShards, ported onto the single-stage capture: the
+  // element is never detached or voided — a CSS transform (translate + rotate,
+  // origin at its centre) carries it through shard physics, the stage
+  // drawElementImage paints it at the transformed spot every frame, and DOM
+  // hit-testing follows the transform natively, so it stays interactive
+  // wherever it tumbles. All positions are device-px document space.
+  private launchLiveShard(
+    el: HTMLElement,
+    r: { x: number; y: number; w: number; h: number },
+    fromX: number,
+    fromY: number,
+  ) {
+    const d = this.dpr;
+    const rand = (a: number, b: number) => this.effects.rand(a, b);
+    const dx = r.x + r.w / 2 - fromX;
+    const dy = r.y + r.h / 2 - fromY;
+    const dist = Math.hypot(dx, dy) || 1;
+    const floor = Math.max(this.context.worldHeight, this.canvas.height);
+    el.style.transformOrigin = "50% 50%";
+    this.liveShards.push({
+      el,
+      x: r.x,
+      y: r.y,
+      w: r.w,
+      h: r.h,
+      ox: r.x,
+      oy: r.y,
+      vx: (dx / dist) * rand(60, 220) * d,
+      vy: (dy / dist) * rand(40, 180) * d - rand(140, 300) * d,
+      rot: 0,
+      vr: rand(-5, 5),
+      rest: floor - r.h - rand(0, 0.1 * this.canvas.height),
+      settled: false,
+    });
+  }
+
+  private stepLiveShards(dt: number) {
+    if (!this.liveShards.length) return;
+    const d = this.dpr;
+    const sucking = this.active.id === "vacuum" && this.pointer.down;
+    for (const s of this.liveShards) {
+      if (!s.el.isConnected) continue;
+      if (sucking) {
+        // The vacuum drags a live control about too — but can't eat a real element.
+        const dx = this.pointer.x - (s.x + s.w / 2);
+        const dy = this.pointer.y - (s.y + s.h / 2);
+        const R = 200 * d;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < R * R) {
+          const dist = Math.sqrt(d2) || 1;
+          const pull = 2600 * d * (1 - dist / R);
+          s.settled = false;
+          s.vx += (dx / dist) * pull * dt;
+          s.vy += (dy / dist) * pull * dt;
+          s.vr += this.effects.rand(-3, 3) * dt;
+        }
+      }
+      if (s.settled) continue;
+      s.vy += 900 * d * dt; // gravity
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.rot += s.vr * dt;
+      // Bounce off the side walls — the control must stay reachable to keep
+      // the trick honest (you type into it where it lands).
+      if (s.x < 0) {
+        s.x = 0;
+        s.vx = Math.abs(s.vx) * 0.6;
+      } else if (s.x > this.canvas.width - s.w) {
+        s.x = this.canvas.width - s.w;
+        s.vx = -Math.abs(s.vx) * 0.6;
+      }
+      if (s.vy > 0 && s.y >= s.rest) {
+        s.y = s.rest;
+        s.vy *= -0.28;
+        s.vx *= 0.8;
+        s.vr *= 0.7;
+        if (Math.abs(s.vy) < 24 * d && Math.abs(s.vx) < 24 * d) {
+          s.vx = 0;
+          s.vy = 0;
+          s.vr = 0;
+          s.settled = true;
+        }
+      }
+      s.el.style.transform = `translate(${(s.x - s.ox) / d}px, ${
+        (s.y - s.oy) / d
+      }px) rotate(${s.rot}rad)`;
+    }
   }
 
   private extractOutline(el: HTMLElement) {
@@ -942,6 +1120,8 @@ export class PageDestroyer {
     this.effects.update(dt, off + this.canvas.height, this.context.worldHeight);
     this.active.update?.(this.context, dt);
     this.colony.update(this.context, dt);
+    // Before the stage draw below, so this frame paints the new transforms.
+    this.stepLiveShards(dt);
     this.processBurning(dt);
     this.processShocked();
     this.processCreep(dt);
